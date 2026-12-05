@@ -362,39 +362,76 @@ private fun HomeScreen(snapshot: WifiSnapshot, permissionMessage: String, onRefr
                 }
             }
         }
-        Text("NEXORA-WIFI • BUILD 0.3.0", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+        Text("NEXORA-WIFI • BUILD 0.4.0", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
     }
 }
 
 private object NetworkDiagnostics {
     private fun validateHost(value: String): String {
         val host = value.trim()
-        require(host.isNotEmpty() && host.length <= 253 && host.matches(Regex("[A-Za-z0-9.-]+")) && !host.startsWith("-")) {
+        require(host.isNotEmpty() && host.length <= 253 && host.matches(Regex("[A-Za-z0-9.:-]+")) && !host.startsWith("-") && !host.endsWith("-")) {
             "Masukkan IP atau hostname yang valid."
         }
         return host
     }
 
+    private fun runPing(args: List<String>, timeoutSeconds: Long = 12): String {
+        val process = ProcessBuilder(listOf("ping") + args).redirectErrorStream(true).start()
+        val finished = process.waitFor(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            throw java.io.IOException("Ping melewati batas waktu.")
+        }
+        return process.inputStream.bufferedReader().use { it.readText() }
+    }
+
     fun ping(value: String): String {
         val host = validateHost(value)
-        val address = java.net.InetAddress.getByName(host)
-        val start = System.nanoTime()
-        val reachable = address.isReachable(2500)
-        val ms = (System.nanoTime() - start) / 1_000_000.0
-        return if (reachable) "PING ${host} (${address.hostAddress})\nBalasan reachability diterima.\nWaktu: ${"%.2f".format(java.util.Locale.US, ms)} ms"
-        else "PING ${host} (${address.hostAddress})\nTidak ada balasan ICMP dalam 2,5 detik.\nICMP mungkin diblokir jaringan/perangkat; ini bukan bukti host mati."
+        val resolved = java.net.InetAddress.getByName(host)
+        val output = try {
+            runPing(listOf("-n", "-c", "4", "-W", "2", host), 12)
+        } catch (e: Exception) {
+            val start = System.nanoTime()
+            val reachable = resolved.isReachable(2500)
+            val ms = (System.nanoTime() - start) / 1_000_000.0
+            return "PING $host (${resolved.hostAddress})\nUtilitas ping tidak tersedia; memakai fallback Android.\n" +
+                if (reachable) "Host terjangkau (fallback): ${"%.2f".format(java.util.Locale.US, ms)} ms"
+                else "Tidak ada balasan. ICMP mungkin diblokir; hasil belum konklusif."
+        }
+        val times = Regex("time[=<]([0-9.]+)\\s*ms", RegexOption.IGNORE_CASE).findAll(output)
+            .mapNotNull { it.groupValues[1].toDoubleOrNull() }.toList()
+        val loss = Regex("(\\d+(?:\\.\\d+)?)%\\s*packet loss", RegexOption.IGNORE_CASE)
+            .find(output)?.groupValues?.get(1) ?: "tidak diketahui"
+        val average = if (times.isNotEmpty()) times.average() else null
+        val jitter = if (times.size > 1) times.zipWithNext { a, b -> kotlin.math.abs(b - a) }.average() else null
+        return buildString {
+            append("PING $host (${resolved.hostAddress})\n")
+            append("Probe terkirim: 4\nBalasan diterima: ${times.size}\nPacket loss: $loss%\n")
+            append("RTT rata-rata: ${average?.let { "%.2f ms".format(java.util.Locale.US, it) } ?: "Tidak tersedia"}\n")
+            append("Jitter antar-balasan: ${jitter?.let { "%.2f ms".format(java.util.Locale.US, it) } ?: "Tidak cukup sampel"}")
+            if (times.isEmpty()) append("\nTidak ada balasan ICMP. Firewall/jaringan dapat memblokir ping.")
+        }
     }
 
     fun dnsLookup(value: String): String {
         val host = validateHost(value)
         val addresses = java.net.InetAddress.getAllByName(host)
-        return "DNS LOOKUP: ${host}\nDitemukan ${addresses.size} alamat:\n" +
-            addresses.mapIndexed { i, a -> "${i + 1}. ${a.hostAddress}" }.distinct().joinToString("\n")
+        val ipv4 = addresses.filterIsInstance<java.net.Inet4Address>().map { it.hostAddress }.distinct()
+        val ipv6 = addresses.filterIsInstance<java.net.Inet6Address>().map { it.hostAddress }.distinct()
+        return buildString {
+            append("DNS LOOKUP: $host\nRecord A (IPv4):\n")
+            append(if (ipv4.isEmpty()) "  Tidak ditemukan\n" else ipv4.joinToString("\n") { "  $it" } + "\n")
+            append("Record AAAA (IPv6):\n")
+            append(if (ipv6.isEmpty()) "  Tidak ditemukan\n" else ipv6.joinToString("\n") { "  $it" } + "\n")
+            append("Resolver Android digunakan; ini bukan query DNS record mentah.")
+        }
     }
 
     fun speedTest(): String {
         val connection = (java.net.URL("https://speed.cloudflare.com/__down?bytes=5000000").openConnection() as java.net.HttpURLConnection).apply {
-            connectTimeout = 10000; readTimeout = 20000; setRequestProperty("Cache-Control", "no-cache")
+            connectTimeout = 10000
+            readTimeout = 30000
+            setRequestProperty("Cache-Control", "no-cache")
         }
         try {
             val start = System.nanoTime()
@@ -410,35 +447,35 @@ private object NetworkDiagnostics {
             val seconds = (System.nanoTime() - start) / 1_000_000_000.0
             require(total > 0 && seconds > 0) { "Tidak ada data yang berhasil diunduh." }
             val mbps = total * 8.0 / seconds / 1_000_000.0
-            return "DOWNLOAD TEST\nData diterima: ${"%.2f".format(java.util.Locale.US, total / 1_000_000.0)} MB\nWaktu: ${"%.2f".format(java.util.Locale.US, seconds)} detik\nKecepatan unduh: ${"%.2f".format(java.util.Locale.US, mbps)} Mbps\nServer: Cloudflare\nHasil dipengaruhi server, sinyal, dan kondisi jaringan."
+            return "DOWNLOAD TEST\nData diterima: ${"%.2f".format(java.util.Locale.US, total / 1_000_000.0)} MB\nWaktu: ${"%.2f".format(java.util.Locale.US, seconds)} detik\nKecepatan unduh: ${"%.2f".format(java.util.Locale.US, mbps)} Mbps\nServer: Cloudflare\nCatatan: tes download terbatas, bukan pengukuran upload atau paket internet maksimum."
         } finally { connection.disconnect() }
     }
 
     fun traceroute(value: String): String {
         val host = validateHost(value)
         val destination = java.net.InetAddress.getByName(host).hostAddress
-        val output = StringBuilder("TRACEROUTE ke ${host} (${destination})\n")
+        val output = StringBuilder("TRACEROUTE ke $host (${destination})\n")
         var reached = false
-        for (ttl in 1..8) {
-            val process = try {
-                ProcessBuilder("ping", "-n", "-c", "1", "-W", "1", "-t", ttl.toString(), host).redirectErrorStream(true).start()
+        for (ttl in 1..12) {
+            val response = try {
+                runPing(listOf("-n", "-c", "1", "-W", "1", "-t", ttl.toString(), host), 3)
             } catch (_: Exception) {
-                return "Traceroute tidak tersedia: utilitas ping tidak dapat dijalankan pada perangkat ini."
+                output.append("$ttl. * (timeout / tidak ada balasan)\n")
+                continue
             }
-            val finished = process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
-            if (!finished) process.destroyForcibly()
-            val response = try { process.inputStream.bufferedReader().use { it.readText() } } catch (_: Exception) { "" }
-            val hop = Regex("(?:From |from )([0-9]{1,3}(?:\\.[0-9]{1,3}){3})").find(response)?.groupValues?.get(1)
-                ?: Regex("bytes from ([0-9]{1,3}(?:\\.[0-9]{1,3}){3})").find(response)?.groupValues?.get(1)
-            output.append(ttl).append(". ").append(hop ?: "* (tidak ada balasan)").append("\n")
-            if (hop == destination && response.contains("bytes from")) { reached = true; break }
+            val fromAddress = Regex("(?:From |from )([0-9]{1,3}(?:\\.[0-9]{1,3}){3})").find(response)?.groupValues?.get(1)
+            val replyAddress = Regex("bytes from ([0-9]{1,3}(?:\\.[0-9]{1,3}){3})").find(response)?.groupValues?.get(1)
+            val hopAddress = replyAddress ?: fromAddress
+            val rtt = Regex("time[=<]([0-9.]+)\\s*ms", RegexOption.IGNORE_CASE).find(response)?.groupValues?.get(1)?.plus(" ms")
+            output.append("$ttl. ").append(hopAddress ?: "*").append(rtt?.let { "  $it" } ?: "").append("\n")
+            if (replyAddress == destination) { reached = true; break }
         }
-        if (!reached) output.append("Tujuan belum terkonfirmasi dalam 8 hop. Router dapat tidak membalas probe.")
-        output.append("\nDibatasi 8 hop untuk menghemat waktu dan trafik.")
+        if (reached) output.append("Tujuan tercapai: $destination")
+        else output.append("Tujuan belum terkonfirmasi dalam 12 hop. Router dapat tidak membalas probe.")
+        output.append("\nTraceroute memakai probe ping dengan TTL; hasil dapat dibatasi jaringan/perangkat.")
         return output.toString()
     }
 }
-
 @Composable
 private fun SectionTitle(title: String) { Text(title, color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp) }
 
