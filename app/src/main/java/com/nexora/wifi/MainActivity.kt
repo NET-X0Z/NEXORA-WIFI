@@ -8,6 +8,7 @@ import android.net.LinkProperties
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
+import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -73,12 +74,22 @@ class MainActivity : ComponentActivity() {
     )
 
     private val locationPermission = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        permissionMessage = if (granted) {
-            "Izin lokasi diberikan. Data yang diizinkan Android akan ditampilkan."
-        } else {
-            "Izin lokasi ditolak. SSID dan BSSID mungkin disembunyikan Android."
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val fineGranted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+        val coarseGranted = result[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+
+        permissionMessage = when {
+            !fineGranted && coarseGranted ->
+                "Izin hanya perkiraan. Aktifkan Lokasi presisi untuk mencoba membaca identitas WiFi."
+            !fineGranted ->
+                "Izin lokasi presisi belum diberikan. SSID/BSSID dapat disamarkan Android."
+            !isLocationEnabled() ->
+                "Izin tersedia, tetapi layanan Lokasi perangkat sedang mati."
+            else ->
+                "Izin lokasi presisi aktif. Android atau firmware masih dapat membatasi BSSID."
         }
         refreshNetworkInfo()
     }
@@ -99,13 +110,38 @@ class MainActivity : ComponentActivity() {
         requestPermissionAndRefresh()
     }
 
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun isLocationEnabled(): Boolean {
+        val manager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            manager.isLocationEnabled
+        } else {
+            manager.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        }
+    }
+
     private fun requestPermissionAndRefresh() {
-        val permission = Manifest.permission.ACCESS_FINE_LOCATION
-        if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
-            permissionMessage = "Izin lokasi aktif."
+        val fineGranted = hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+        val coarseGranted = hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+
+        if (fineGranted && coarseGranted) {
+            permissionMessage = if (isLocationEnabled()) {
+                "Izin lokasi presisi dan layanan Lokasi aktif."
+            } else {
+                "Izin lokasi aktif, tetapi layanan Lokasi perangkat sedang mati."
+            }
             refreshNetworkInfo()
         } else {
-            locationPermission.launch(permission)
+            // Android 12+ requires fine and coarse location to be requested together.
+            locationPermission.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
         }
     }
 
@@ -127,24 +163,46 @@ class MainActivity : ComponentActivity() {
         }
 
         val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        val wifiInfo: WifiInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            capabilities?.transportInfo as? WifiInfo
-        } else {
-            wifiManager.connectionInfo
-        } ?: if (isWifi) wifiManager.connectionInfo else null
+        val permissionGranted = hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+        val locationEnabled = isLocationEnabled()
 
-        val rawSsid = wifiInfo?.ssid?.removePrefix("\"")?.removeSuffix("\"")
-        val validSsid = isWifi && !rawSsid.isNullOrBlank() && rawSsid != "<unknown ssid>"
-        val permissionGranted = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
+        // Try both supported sources. Prefer the candidate that actually exposes a valid BSSID,
+        // then one with a valid SSID. Android may still mask both values at the OS level.
+        val wifiInfoCandidates = mutableListOf<WifiInfo>()
+        (capabilities?.transportInfo as? WifiInfo)?.let { wifiInfoCandidates.add(it) }
+        try {
+            wifiManager.connectionInfo?.let { wifiInfoCandidates.add(it) }
+        } catch (_: SecurityException) {
+            // Keep the transportInfo candidate if legacy access is restricted.
+        }
+        val wifiInfo = if (isWifi) {
+            wifiInfoCandidates.firstOrNull { it.readableBssid() != null }
+                ?: wifiInfoCandidates.firstOrNull { it.readableSsid() != null }
+                ?: wifiInfoCandidates.firstOrNull()
+        } else {
+            null
+        }
+
+        val rawSsid = wifiInfo?.readableSsid()
+        val validSsid = isWifi && rawSsid != null
+
+        permissionMessage = when {
+            !permissionGranted ->
+                "Izin lokasi presisi belum aktif; Android dapat menyamarkan identitas WiFi."
+            !locationEnabled ->
+                "Izin tersedia, tetapi layanan Lokasi perangkat sedang mati."
+            else ->
+                "Izin presisi dan layanan Lokasi aktif. BSSID tetap dapat dibatasi oleh Android/firmware."
+        }
 
         snapshot = WifiSnapshot(
             ssid = if (validSsid) rawSsid!! else if (isWifi) "Disembunyikan / tidak tersedia" else "Tidak menggunakan WiFi",
-            bssid = wifiInfo?.bssid?.takeIf {
-                isWifi && permissionGranted && it != "02:00:00:00:00:00"
-            } ?: "Tidak tersedia",
+            bssid = when {
+                !isWifi -> "Tidak menggunakan WiFi"
+                !permissionGranted -> "Perlu izin lokasi presisi"
+                !locationEnabled -> "Aktifkan layanan Lokasi"
+                else -> wifiInfo?.readableBssid() ?: "Disamarkan Android / tidak tersedia"
+            },
             frequency = wifiInfo?.frequency?.takeIf { isWifi && it > 0 }?.let { "$it MHz" } ?: "Tidak tersedia",
             rssi = wifiInfo?.rssi?.takeIf { isWifi && it > -127 }?.let { "$it dBm" } ?: "Tidak tersedia",
             linkSpeed = wifiInfo?.linkSpeed?.takeIf { isWifi && it > 0 }?.let { "$it Mbps" } ?: "Tidak tersedia",
@@ -162,9 +220,25 @@ class MainActivity : ComponentActivity() {
                 capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> "Jaringan tersedia, internet belum tervalidasi"
                 else -> "Tidak ada akses internet terdeteksi"
             },
-            connected = isWifi && validSsid
+            connected = isWifi
         )
     }
+}
+
+private fun WifiInfo.readableBssid(): String? = try {
+    bssid?.takeIf {
+        it != "02:00:00:00:00:00" &&
+            Regex("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$").matches(it)
+    }
+} catch (_: SecurityException) {
+    null
+}
+
+private fun WifiInfo.readableSsid(): String? = try {
+    ssid?.removePrefix("\"")?.removeSuffix("\"")
+        ?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
+} catch (_: SecurityException) {
+    null
 }
 
 private fun LinkProperties.localIpAddress(): String? =
@@ -276,7 +350,7 @@ private fun HomeScreen(
         }
 
         Spacer(Modifier.height(2.dp))
-        Text("NEXORA-WIFI  •  BUILD 0.2.0", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+        Text("NEXORA-WIFI  •  BUILD 0.2.1", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
     }
 }
 
