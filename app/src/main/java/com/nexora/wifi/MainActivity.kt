@@ -276,7 +276,7 @@ private fun HomeScreen(snapshot: WifiSnapshot, permissionMessage: String, onRefr
             isRunning = true
             diagnosticResult = "Menjalankan pemeriksaan..."
             diagnosticResult = try { withContext(Dispatchers.IO) { task() } }
-            catch (e: Exception) { "Pemeriksaan gagal: \${e.message ?: e.javaClass.simpleName}" }
+            catch (e: Exception) { "Pemeriksaan gagal: ${e.message ?: e.javaClass.simpleName}" }
             isRunning = false
         }
     }
@@ -293,7 +293,7 @@ private fun HomeScreen(snapshot: WifiSnapshot, permissionMessage: String, onRefr
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("CURRENT CONNECTION", color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp)
                 Text(snapshot.ssid, color = Color.White, style = MaterialTheme.typography.titleLarge)
-                Text(if (snapshot.connected) "WiFi aktif / identitas jaringan terbaca" else "Status: \${snapshot.networkType}", color = if (snapshot.connected) Accent else Muted, style = MaterialTheme.typography.bodySmall)
+                Text(if (snapshot.connected) "WiFi aktif / identitas jaringan terbaca" else "Status: ${snapshot.networkType}", color = if (snapshot.connected) Accent else Muted, style = MaterialTheme.typography.bodySmall)
                 Button(onClick = onRefresh, colors = ButtonDefaults.buttonColors(containerColor = Accent), shape = RoundedCornerShape(12.dp)) { Text("Perbarui informasi", color = Color(0xFF06111F)) }
             }
         }
@@ -381,15 +381,15 @@ private object NetworkDiagnostics {
         val start = System.nanoTime()
         val reachable = address.isReachable(2500)
         val ms = (System.nanoTime() - start) / 1_000_000.0
-        return if (reachable) "PING \${host} (\${address.hostAddress})\\nBalasan reachability diterima.\\nWaktu: \${"%.2f".format(java.util.Locale.US, ms)} ms"
-        else "PING \${host} (\${address.hostAddress})\\nTidak ada balasan ICMP dalam 2,5 detik.\\nICMP mungkin diblokir jaringan/perangkat; ini bukan bukti host mati."
+        return if (reachable) "PING ${host} (${address.hostAddress})\nBalasan reachability diterima.\nWaktu: ${"%.2f".format(java.util.Locale.US, ms)} ms"
+        else "PING ${host} (${address.hostAddress})\nTidak ada balasan ICMP dalam 2,5 detik.\nICMP mungkin diblokir jaringan/perangkat; ini bukan bukti host mati."
     }
 
     fun dnsLookup(value: String): String {
         val host = validateHost(value)
         val addresses = java.net.InetAddress.getAllByName(host)
-        return "DNS LOOKUP: \${host}\\nDitemukan \${addresses.size} alamat:\\n" +
-            addresses.mapIndexed { i, a -> "\${i + 1}. \${a.hostAddress}" }.distinct().joinToString("\\n")
+        return "DNS LOOKUP: ${host}\nDitemukan ${addresses.size} alamat:\n" +
+            addresses.mapIndexed { i, a -> "${i + 1}. ${a.hostAddress}" }.distinct().joinToString("\n")
     }
 
     fun speedTest(): String {
@@ -410,14 +410,14 @@ private object NetworkDiagnostics {
             val seconds = (System.nanoTime() - start) / 1_000_000_000.0
             require(total > 0 && seconds > 0) { "Tidak ada data yang berhasil diunduh." }
             val mbps = total * 8.0 / seconds / 1_000_000.0
-            return "DOWNLOAD TEST\\nData diterima: \${"%.2f".format(java.util.Locale.US, total / 1_000_000.0)} MB\\nWaktu: \${"%.2f".format(java.util.Locale.US, seconds)} detik\\nKecepatan unduh: \${"%.2f".format(java.util.Locale.US, mbps)} Mbps\\nServer: Cloudflare\\nHasil dipengaruhi server, sinyal, dan kondisi jaringan."
+            return "DOWNLOAD TEST\nData diterima: ${"%.2f".format(java.util.Locale.US, total / 1_000_000.0)} MB\nWaktu: ${"%.2f".format(java.util.Locale.US, seconds)} detik\nKecepatan unduh: ${"%.2f".format(java.util.Locale.US, mbps)} Mbps\nServer: Cloudflare\nHasil dipengaruhi server, sinyal, dan kondisi jaringan."
         } finally { connection.disconnect() }
     }
 
     fun traceroute(value: String): String {
         val host = validateHost(value)
         val destination = java.net.InetAddress.getByName(host).hostAddress
-        val output = StringBuilder("TRACEROUTE ke \${host} (\${destination})\\n")
+        val output = StringBuilder("TRACEROUTE ke ${host} (${destination})\n")
         var reached = false
         for (ttl in 1..8) {
             val process = try {
@@ -428,13 +428,13 @@ private object NetworkDiagnostics {
             val finished = process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
             if (!finished) process.destroyForcibly()
             val response = try { process.inputStream.bufferedReader().use { it.readText() } } catch (_: Exception) { "" }
-            val hop = Regex("(?:From |from )([0-9]{1,3}(?:\\\\.[0-9]{1,3}){3})").find(response)?.groupValues?.get(1)
-                ?: Regex("bytes from ([0-9]{1,3}(?:\\\\.[0-9]{1,3}){3})").find(response)?.groupValues?.get(1)
-            output.append(ttl).append(". ").append(hop ?: "* (tidak ada balasan)").append("\\n")
+            val hop = Regex("(?:From |from )([0-9]{1,3}(?:\\.[0-9]{1,3}){3})").find(response)?.groupValues?.get(1)
+                ?: Regex("bytes from ([0-9]{1,3}(?:\\.[0-9]{1,3}){3})").find(response)?.groupValues?.get(1)
+            output.append(ttl).append(". ").append(hop ?: "* (tidak ada balasan)").append("\n")
             if (hop == destination && response.contains("bytes from")) { reached = true; break }
         }
         if (!reached) output.append("Tujuan belum terkonfirmasi dalam 8 hop. Router dapat tidak membalas probe.")
-        output.append("\\nDibatasi 8 hop untuk menghemat waktu dan trafik.")
+        output.append("\nDibatasi 8 hop untuk menghemat waktu dan trafik.")
         return output.toString()
     }
 }
