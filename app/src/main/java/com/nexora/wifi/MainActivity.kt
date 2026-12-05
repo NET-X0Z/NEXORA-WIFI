@@ -41,6 +41,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -258,88 +263,97 @@ private fun LinkProperties.defaultGateway(): String? =
         ?.hostAddress
 
 @Composable
-private fun HomeScreen(
-    snapshot: WifiSnapshot,
-    permissionMessage: String,
-    onRefresh: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Background)
-            .verticalScroll(rememberScrollState())
-            .padding(22.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
+private fun HomeScreen(snapshot: WifiSnapshot, permissionMessage: String, onRefresh: () -> Unit) {
+    var target by remember { mutableStateOf("1.1.1.1") }
+    var dnsTarget by remember { mutableStateOf("cloudflare.com") }
+    var diagnosticResult by remember { mutableStateOf("Pilih pemeriksaan untuk mulai.") }
+    var isRunning by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun runTask(task: suspend () -> String) {
+        if (isRunning) return
+        scope.launch {
+            isRunning = true
+            diagnosticResult = "Menjalankan pemeriksaan..."
+            diagnosticResult = try { withContext(Dispatchers.IO) { task() } }
+            catch (e: Exception) { "Pemeriksaan gagal: \${e.message ?: e.javaClass.simpleName}" }
+            isRunning = false
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(Background).verticalScroll(rememberScrollState()).padding(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(Modifier.weight(1f)) {
                 Text("NEXORA", color = Color.White, fontSize = 25.sp, letterSpacing = 3.sp)
                 Text("WIFI / NETWORK INTELLIGENCE", color = Muted, fontSize = 10.sp, letterSpacing = 1.5.sp)
             }
             Icon(Icons.Outlined.Wifi, contentDescription = "WiFi", tint = Accent)
         }
-
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Panel),
-            shape = RoundedCornerShape(20.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("CURRENT CONNECTION", color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp)
                 Text(snapshot.ssid, color = Color.White, style = MaterialTheme.typography.titleLarge)
-                Text(
-                    if (snapshot.connected) "WiFi aktif / identitas jaringan terbaca"
-                    else "Status: ${snapshot.networkType}",
-                    color = if (snapshot.connected) Accent else Muted,
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Button(
-                    onClick = onRefresh,
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Perbarui informasi", color = Color(0xFF06111F))
-                }
+                Text(if (snapshot.connected) "WiFi aktif / identitas jaringan terbaca" else "Status: \${snapshot.networkType}", color = if (snapshot.connected) Accent else Muted, style = MaterialTheme.typography.bodySmall)
+                Button(onClick = onRefresh, colors = ButtonDefaults.buttonColors(containerColor = Accent), shape = RoundedCornerShape(12.dp)) { Text("Perbarui informasi", color = Color(0xFF06111F)) }
             }
         }
-
         SectionTitle("WIFI DETAILS")
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            DetailRow("BSSID", snapshot.bssid)
-            DetailRow("Frekuensi", snapshot.frequency)
-            DetailRow("Signal RSSI", snapshot.rssi)
-            DetailRow("Link speed", snapshot.linkSpeed)
+            DetailRow("BSSID", snapshot.bssid); DetailRow("Frekuensi", snapshot.frequency)
+            DetailRow("Signal RSSI", snapshot.rssi); DetailRow("Link speed", snapshot.linkSpeed)
         }
-
         SectionTitle("IP & ROUTING")
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            DetailRow("Jenis koneksi", snapshot.networkType)
-            DetailRow("IP lokal", snapshot.localIp)
-            DetailRow("Gateway", snapshot.gateway)
-            DetailRow("DNS server", snapshot.dnsServers)
+            DetailRow("Jenis koneksi", snapshot.networkType); DetailRow("IP lokal", snapshot.localIp)
+            DetailRow("Gateway", snapshot.gateway); DetailRow("DNS server", snapshot.dnsServers)
         }
-
         SectionTitle("INTERNET STATUS")
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Panel),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(snapshot.internetStatus, color = Color.White, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Status validasi koneksi berdasarkan NetworkCapabilities Android.",
-                    color = Muted,
-                    style = MaterialTheme.typography.bodySmall
-                )
+                Text("Status validasi koneksi berdasarkan NetworkCapabilities Android.", color = Muted, style = MaterialTheme.typography.bodySmall)
             }
         }
-
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Panel),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        SectionTitle("NETWORK DIAGNOSTICS")
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Ping & Traceroute", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                androidx.compose.material3.OutlinedTextField(
+                    value = target, onValueChange = { target = it.trim() }, label = { Text("IP atau hostname") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Accent,
+                        unfocusedBorderColor = Muted, focusedLabelColor = Accent, unfocusedLabelColor = Muted, cursorColor = Accent
+                    )
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = { runTask { NetworkDiagnostics.ping(target) } }, enabled = !isRunning, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Ping", color = Color(0xFF06111F)) }
+                    Button(onClick = { runTask { NetworkDiagnostics.traceroute(target) } }, enabled = !isRunning, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Traceroute", color = Color(0xFF06111F)) }
+                }
+                androidx.compose.material3.HorizontalDivider(color = Color(0xFF303846))
+                Text("DNS Lookup", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                androidx.compose.material3.OutlinedTextField(
+                    value = dnsTarget, onValueChange = { dnsTarget = it.trim() }, label = { Text("Domain, contoh: cloudflare.com") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedBorderColor = Accent,
+                        unfocusedBorderColor = Muted, focusedLabelColor = Accent, unfocusedLabelColor = Muted, cursorColor = Accent
+                    )
+                )
+                Button(onClick = { runTask { NetworkDiagnostics.dnsLookup(dnsTarget) } }, enabled = !isRunning, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Jalankan DNS Lookup", color = Color(0xFF06111F)) }
+                androidx.compose.material3.HorizontalDivider(color = Color(0xFF303846))
+                Text("Internet Speed Test", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                Text("Tes unduh hingga sekitar 5 MB dari Cloudflare. Data seluler dapat dikenakan biaya operator.", color = Muted, style = MaterialTheme.typography.bodySmall)
+                Button(onClick = { runTask { NetworkDiagnostics.speedTest() } }, enabled = !isRunning, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Mulai Speed Test", color = Color(0xFF06111F)) }
+                if (isRunning) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    androidx.compose.material3.CircularProgressIndicator(color = Accent, modifier = Modifier.height(22.dp))
+                    Text("Pemeriksaan berjalan...", color = Muted)
+                }
+                Text("HASIL PEMERIKSAAN", color = Muted, fontSize = 10.sp, letterSpacing = 1.3.sp)
+                Text(diagnosticResult, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Router, contentDescription = null, tint = Accent)
                 Column(Modifier.padding(start = 12.dp)) {
@@ -348,34 +362,92 @@ private fun HomeScreen(
                 }
             }
         }
+        Text("NEXORA-WIFI • BUILD 0.3.0", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+    }
+}
 
-        Spacer(Modifier.height(2.dp))
-        Text("NEXORA-WIFI  •  BUILD 0.2.1", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+private object NetworkDiagnostics {
+    private fun validateHost(value: String): String {
+        val host = value.trim()
+        require(host.isNotEmpty() && host.length <= 253 && host.matches(Regex("[A-Za-z0-9.-]+")) && !host.startsWith("-")) {
+            "Masukkan IP atau hostname yang valid."
+        }
+        return host
+    }
+
+    fun ping(value: String): String {
+        val host = validateHost(value)
+        val address = java.net.InetAddress.getByName(host)
+        val start = System.nanoTime()
+        val reachable = address.isReachable(2500)
+        val ms = (System.nanoTime() - start) / 1_000_000.0
+        return if (reachable) "PING \${host} (\${address.hostAddress})\\nBalasan reachability diterima.\\nWaktu: \${"%.2f".format(java.util.Locale.US, ms)} ms"
+        else "PING \${host} (\${address.hostAddress})\\nTidak ada balasan ICMP dalam 2,5 detik.\\nICMP mungkin diblokir jaringan/perangkat; ini bukan bukti host mati."
+    }
+
+    fun dnsLookup(value: String): String {
+        val host = validateHost(value)
+        val addresses = java.net.InetAddress.getAllByName(host)
+        return "DNS LOOKUP: \${host}\\nDitemukan \${addresses.size} alamat:\\n" +
+            addresses.mapIndexed { i, a -> "\${i + 1}. \${a.hostAddress}" }.distinct().joinToString("\\n")
+    }
+
+    fun speedTest(): String {
+        val connection = (java.net.URL("https://speed.cloudflare.com/__down?bytes=5000000").openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 10000; readTimeout = 20000; setRequestProperty("Cache-Control", "no-cache")
+        }
+        try {
+            val start = System.nanoTime()
+            var total = 0L
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(16 * 1024)
+                while (total < 5_000_000L) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                }
+            }
+            val seconds = (System.nanoTime() - start) / 1_000_000_000.0
+            require(total > 0 && seconds > 0) { "Tidak ada data yang berhasil diunduh." }
+            val mbps = total * 8.0 / seconds / 1_000_000.0
+            return "DOWNLOAD TEST\\nData diterima: \${"%.2f".format(java.util.Locale.US, total / 1_000_000.0)} MB\\nWaktu: \${"%.2f".format(java.util.Locale.US, seconds)} detik\\nKecepatan unduh: \${"%.2f".format(java.util.Locale.US, mbps)} Mbps\\nServer: Cloudflare\\nHasil dipengaruhi server, sinyal, dan kondisi jaringan."
+        } finally { connection.disconnect() }
+    }
+
+    fun traceroute(value: String): String {
+        val host = validateHost(value)
+        val destination = java.net.InetAddress.getByName(host).hostAddress
+        val output = StringBuilder("TRACEROUTE ke \${host} (\${destination})\\n")
+        var reached = false
+        for (ttl in 1..8) {
+            val process = try {
+                ProcessBuilder("ping", "-n", "-c", "1", "-W", "1", "-t", ttl.toString(), host).redirectErrorStream(true).start()
+            } catch (_: Exception) {
+                return "Traceroute tidak tersedia: utilitas ping tidak dapat dijalankan pada perangkat ini."
+            }
+            val finished = process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) process.destroyForcibly()
+            val response = try { process.inputStream.bufferedReader().use { it.readText() } } catch (_: Exception) { "" }
+            val hop = Regex("(?:From |from )([0-9]{1,3}(?:\\\\.[0-9]{1,3}){3})").find(response)?.groupValues?.get(1)
+                ?: Regex("bytes from ([0-9]{1,3}(?:\\\\.[0-9]{1,3}){3})").find(response)?.groupValues?.get(1)
+            output.append(ttl).append(". ").append(hop ?: "* (tidak ada balasan)").append("\\n")
+            if (hop == destination && response.contains("bytes from")) { reached = true; break }
+        }
+        if (!reached) output.append("Tujuan belum terkonfirmasi dalam 8 hop. Router dapat tidak membalas probe.")
+        output.append("\\nDibatasi 8 hop untuk menghemat waktu dan trafik.")
+        return output.toString()
     }
 }
 
 @Composable
-private fun SectionTitle(title: String) {
-    Text(title, color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp)
-}
+private fun SectionTitle(title: String) { Text(title, color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp) }
 
 @Composable
 private fun DetailRow(label: String, value: String) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Panel, RoundedCornerShape(12.dp))
-            .padding(15.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).padding(15.dp),
+        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = Muted, style = MaterialTheme.typography.bodyMedium)
-        Text(
-            value,
-            color = Color.White,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f).padding(start = 12.dp),
-            textAlign = androidx.compose.ui.text.style.TextAlign.End
-        )
+        Text(value, color = Color.White, style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f).padding(start = 12.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End)
     }
 }
