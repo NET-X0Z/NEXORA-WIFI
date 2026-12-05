@@ -3,6 +3,10 @@ package com.nexora.wifi
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
@@ -18,7 +22,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Wifi
@@ -26,9 +32,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -37,9 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material3.Icon
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 
 private val Background = Color(0xFF090B0F)
@@ -53,22 +58,29 @@ data class WifiSnapshot(
     val frequency: String = "Belum tersedia",
     val rssi: String = "Belum tersedia",
     val linkSpeed: String = "Belum tersedia",
+    val localIp: String = "Belum tersedia",
+    val gateway: String = "Belum tersedia",
+    val dnsServers: String = "Belum tersedia",
+    val networkType: String = "Memeriksa",
+    val internetStatus: String = "Memeriksa",
     val connected: Boolean = false
 )
 
 class MainActivity : ComponentActivity() {
     private var snapshot by mutableStateOf(WifiSnapshot())
-    private var permissionMessage by mutableStateOf("Izinkan akses lokasi untuk membaca detail WiFi yang diizinkan Android.")
+    private var permissionMessage by mutableStateOf(
+        "Izin lokasi diperlukan Android untuk menampilkan identitas WiFi tertentu."
+    )
 
     private val locationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         permissionMessage = if (granted) {
-            "Izin diberikan. Perbarui informasi WiFi."
+            "Izin lokasi diberikan. Data yang diizinkan Android akan ditampilkan."
         } else {
-            "Izin ditolak. Android dapat menyembunyikan SSID dan BSSID."
+            "Izin lokasi ditolak. SSID dan BSSID mungkin disembunyikan Android."
         }
-        if (granted) refreshWifiInfo()
+        refreshNetworkInfo()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,28 +102,86 @@ class MainActivity : ComponentActivity() {
     private fun requestPermissionAndRefresh() {
         val permission = Manifest.permission.ACCESS_FINE_LOCATION
         if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
-            refreshWifiInfo()
+            permissionMessage = "Izin lokasi aktif."
+            refreshNetworkInfo()
         } else {
             locationPermission.launch(permission)
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun refreshWifiInfo() {
-        val manager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-        val info = manager.connectionInfo
-        val ssid = info?.ssid?.removePrefix("\"")?.removeSuffix("\"")
-        val validSsid = !ssid.isNullOrBlank() && ssid != "<unknown ssid>"
+    private fun refreshNetworkInfo() {
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val activeNetwork = connectivity.activeNetwork
+        val capabilities = activeNetwork?.let { connectivity.getNetworkCapabilities(it) }
+        val linkProperties = activeNetwork?.let { connectivity.getLinkProperties(it) }
+
+        val isWifi = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val isCellular = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        val networkType = when {
+            isWifi -> "WiFi"
+            isCellular -> "Seluler"
+            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "Ethernet"
+            capabilities == null -> "Tidak terhubung"
+            else -> "Jaringan lain"
+        }
+
+        val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val wifiInfo: WifiInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            capabilities?.transportInfo as? WifiInfo
+        } else {
+            wifiManager.connectionInfo
+        } ?: if (isWifi) wifiManager.connectionInfo else null
+
+        val rawSsid = wifiInfo?.ssid?.removePrefix("\"")?.removeSuffix("\"")
+        val validSsid = isWifi && !rawSsid.isNullOrBlank() && rawSsid != "<unknown ssid>"
+        val permissionGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
         snapshot = WifiSnapshot(
-            ssid = if (validSsid) ssid!! else "Tidak tersedia dari Android",
-            bssid = info?.bssid?.takeIf { it != "02:00:00:00:00:00" } ?: "Disembunyikan Android",
-            frequency = info?.frequency?.takeIf { it > 0 }?.let { "$it MHz" } ?: "Tidak tersedia",
-            rssi = info?.rssi?.takeIf { it > -127 }?.let { "$it dBm" } ?: "Tidak tersedia",
-            linkSpeed = info?.linkSpeed?.takeIf { it > 0 }?.let { "$it Mbps" } ?: "Tidak tersedia",
-            connected = validSsid
+            ssid = if (validSsid) rawSsid!! else if (isWifi) "Disembunyikan / tidak tersedia" else "Tidak menggunakan WiFi",
+            bssid = wifiInfo?.bssid?.takeIf {
+                isWifi && permissionGranted && it != "02:00:00:00:00:00"
+            } ?: "Tidak tersedia",
+            frequency = wifiInfo?.frequency?.takeIf { isWifi && it > 0 }?.let { "$it MHz" } ?: "Tidak tersedia",
+            rssi = wifiInfo?.rssi?.takeIf { isWifi && it > -127 }?.let { "$it dBm" } ?: "Tidak tersedia",
+            linkSpeed = wifiInfo?.linkSpeed?.takeIf { isWifi && it > 0 }?.let { "$it Mbps" } ?: "Tidak tersedia",
+            localIp = linkProperties?.localIpAddress() ?: "Tidak tersedia",
+            gateway = linkProperties?.defaultGateway() ?: "Tidak tersedia",
+            dnsServers = linkProperties?.dnsServers
+                ?.mapNotNull { it.hostAddress }
+                ?.distinct()
+                ?.takeIf { it.isNotEmpty() }
+                ?.joinToString(", ") ?: "Tidak tersedia",
+            networkType = networkType,
+            internetStatus = when {
+                capabilities == null -> "Tidak ada jaringan aktif"
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) -> "Terverifikasi oleh Android"
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> "Jaringan tersedia, internet belum tervalidasi"
+                else -> "Tidak ada akses internet terdeteksi"
+            },
+            connected = isWifi && validSsid
         )
     }
 }
+
+private fun LinkProperties.localIpAddress(): String? =
+    linkAddresses
+        .asSequence()
+        .mapNotNull { it.address.hostAddress }
+        .firstOrNull { address ->
+            !address.startsWith("127.") &&
+                address != "::1" &&
+                !address.startsWith("fe80:")
+        }
+
+private fun LinkProperties.defaultGateway(): String? =
+    routes.firstOrNull { it.isDefaultRoute }
+        ?.gateway
+        ?.takeUnless { it.isAnyLocalAddress }
+        ?.hostAddress
 
 @Composable
 private fun HomeScreen(
@@ -120,8 +190,12 @@ private fun HomeScreen(
     onRefresh: () -> Unit
 ) {
     Column(
-        modifier = Modifier.fillMaxSize().background(Background).padding(22.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Background)
+            .verticalScroll(rememberScrollState())
+            .padding(22.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -138,13 +212,10 @@ private fun HomeScreen(
         ) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("CURRENT CONNECTION", color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp)
+                Text(snapshot.ssid, color = Color.White, style = MaterialTheme.typography.titleLarge)
                 Text(
-                    snapshot.ssid,
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleLarge
-                )
-                Text(
-                    if (snapshot.connected) "Terhubung / data dari perangkat" else "Status belum dapat dipastikan",
+                    if (snapshot.connected) "WiFi aktif / identitas jaringan terbaca"
+                    else "Status: ${snapshot.networkType}",
                     color = if (snapshot.connected) Accent else Muted,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -158,15 +229,43 @@ private fun HomeScreen(
             }
         }
 
-        Text("NETWORK DETAILS", color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp)
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionTitle("WIFI DETAILS")
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
             DetailRow("BSSID", snapshot.bssid)
             DetailRow("Frekuensi", snapshot.frequency)
             DetailRow("Signal RSSI", snapshot.rssi)
             DetailRow("Link speed", snapshot.linkSpeed)
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp)) {
+        SectionTitle("IP & ROUTING")
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            DetailRow("Jenis koneksi", snapshot.networkType)
+            DetailRow("IP lokal", snapshot.localIp)
+            DetailRow("Gateway", snapshot.gateway)
+            DetailRow("DNS server", snapshot.dnsServers)
+        }
+
+        SectionTitle("INTERNET STATUS")
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Panel),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(snapshot.internetStatus, color = Color.White, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Status validasi koneksi berdasarkan NetworkCapabilities Android.",
+                    color = Muted,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Panel),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Router, contentDescription = null, tint = Accent)
                 Column(Modifier.padding(start = 12.dp)) {
@@ -177,23 +276,32 @@ private fun HomeScreen(
         }
 
         Spacer(Modifier.height(2.dp))
-        Text(
-            "NEXORA-WIFI  •  BUILD 0.1.0",
-            color = Muted,
-            fontSize = 10.sp,
-            letterSpacing = 1.sp
-        )
+        Text("NEXORA-WIFI  •  BUILD 0.2.0", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
     }
+}
+
+@Composable
+private fun SectionTitle(title: String) {
+    Text(title, color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp)
 }
 
 @Composable
 private fun DetailRow(label: String, value: String) {
     Row(
-        modifier = Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).padding(15.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Panel, RoundedCornerShape(12.dp))
+            .padding(15.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, color = Muted, style = MaterialTheme.typography.bodyMedium)
-        Text(value, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            value,
+            color = Color.White,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f).padding(start = 12.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.End
+        )
     }
 }
