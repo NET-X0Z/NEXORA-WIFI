@@ -2,6 +2,10 @@ package com.nexora.wifi
 
 import android.Manifest
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
+import android.provider.Settings
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -58,6 +62,8 @@ private val Panel = Color(0xFF141922)
 private val Accent = Color(0xFF55A8FF)
 private val Muted = Color(0xFF929BAA)
 
+data class WifiNetworkItem(val ssid:String,val bssid:String,val frequency:String,val channel:String,val signal:String,val security:String,val connected:Boolean)
+
 data class WifiSnapshot(
     val ssid: String = "Belum tersedia",
     val bssid: String = "Belum tersedia",
@@ -74,6 +80,13 @@ data class WifiSnapshot(
 
 class MainActivity : ComponentActivity() {
     private var snapshot by mutableStateOf(WifiSnapshot())
+    private var nearbyNetworks by mutableStateOf<List<WifiNetworkItem>>(emptyList())
+    private var scanStatus by mutableStateOf("Tekan Pindai WiFi untuk melihat jaringan sekitar.")
+    private val scanReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == WifiManager.SCAN_RESULTS_AVAILABLE_ACTION) loadScanResults()
+        }
+    }
     private var permissionMessage by mutableStateOf(
         "Izin lokasi diperlukan Android untuk menampilkan identitas WiFi tertentu."
     )
@@ -101,18 +114,75 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        androidx.core.content.ContextCompat.registerReceiver(this, scanReceiver, IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         setContent {
             MaterialTheme {
                 Surface(color = Background, modifier = Modifier.fillMaxSize()) {
                     HomeScreen(
                         snapshot = snapshot,
                         permissionMessage = permissionMessage,
-                        onRefresh = ::requestPermissionAndRefresh
+                        onRefresh = ::requestPermissionAndRefresh,
+                        nearbyNetworks = nearbyNetworks,
+                        scanStatus = scanStatus,
+                        onScanWifi = ::startWifiScan,
+                        onOpenWifiSettings = { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
                     )
                 }
             }
         }
         requestPermissionAndRefresh()
+        loadScanResults()
+    }
+
+    override fun onDestroy() {
+        try { unregisterReceiver(scanReceiver) } catch (_: IllegalArgumentException) { }
+        super.onDestroy()
+    }
+
+    private fun startWifiScan() {
+        if (!hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) || !isLocationEnabled()) {
+            scanStatus = "Aktifkan izin Lokasi presisi dan layanan Lokasi terlebih dahulu."
+            requestPermissionAndRefresh()
+            return
+        }
+        val manager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        @Suppress("DEPRECATION")
+        val started = try { manager.startScan() } catch (_: SecurityException) { false }
+        scanStatus = if (started) "Pemindaian diminta; menunggu hasil dari Android..." else "Android membatasi scan baru. Menampilkan hasil terakhir yang tersedia."
+        loadScanResults()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun loadScanResults() {
+        if (!hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) || !isLocationEnabled()) return
+        val manager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        try {
+            val connectedBssid = snapshot.bssid.lowercase()
+            nearbyNetworks = manager.scanResults.distinctBy { it.BSSID }.sortedByDescending { it.level }.take(40).map { item ->
+                val caps = item.capabilities.uppercase()
+                val security = when {
+                    caps.contains("SAE") || caps.contains("WPA3") -> "WPA3"
+                    caps.contains("WPA2") -> "WPA2"
+                    caps.contains("WPA") -> "WPA/WPA2"
+                    caps.contains("WEP") -> "WEP (usang)"
+                    caps.contains("EAP") -> "Enterprise (EAP)"
+                    else -> "Terbuka / tidak terdeteksi"
+                }
+                val freq = item.frequency
+                val channel = when (freq) {
+                    in 2412..2472 -> ((freq - 2407) / 5).toString()
+                    2484 -> "14"
+                    in 5000..5895 -> ((freq - 5000) / 5).toString()
+                    in 5955..7115 -> ((freq - 5950) / 5).toString()
+                    else -> "-"
+                }
+                WifiNetworkItem(item.SSID.ifBlank { "SSID tersembunyi" }, item.BSSID, "$freq MHz", channel,
+                    item.level.toString() + " dBm", security, item.BSSID.equals(connectedBssid, true))
+            }
+            scanStatus = if (nearbyNetworks.isEmpty()) "Tidak ada hasil scan. Pastikan WiFi dan Lokasi aktif." else nearbyNetworks.size.toString() + " jaringan terdeteksi. Android dapat menampilkan hasil cache."
+        } catch (_: SecurityException) {
+            scanStatus = "Akses scan ditolak Android. Periksa izin Lokasi presisi."
+        }
     }
 
     private fun hasPermission(permission: String): Boolean =
@@ -263,7 +333,7 @@ private fun LinkProperties.defaultGateway(): String? =
         ?.hostAddress
 
 @Composable
-private fun HomeScreen(snapshot: WifiSnapshot, permissionMessage: String, onRefresh: () -> Unit) {
+private fun HomeScreen(snapshot: WifiSnapshot, permissionMessage: String, onRefresh: () -> Unit, nearbyNetworks: List<WifiNetworkItem>, scanStatus: String, onScanWifi: () -> Unit, onOpenWifiSettings: () -> Unit) {
     var target by remember { mutableStateOf("1.1.1.1") }
     var dnsTarget by remember { mutableStateOf("cloudflare.com") }
     var diagnosticResult by remember { mutableStateOf("Pilih pemeriksaan untuk mulai.") }
@@ -301,6 +371,30 @@ private fun HomeScreen(snapshot: WifiSnapshot, permissionMessage: String, onRefr
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
             DetailRow("BSSID", snapshot.bssid); DetailRow("Frekuensi", snapshot.frequency)
             DetailRow("Signal RSSI", snapshot.rssi); DetailRow("Link speed", snapshot.linkSpeed)
+        }
+        SectionTitle("NEARBY WIFI NETWORKS")
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Jaringan WiFi sekitar", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                Text(scanStatus, color = Muted, style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = onScanWifi, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Pindai WiFi", color = Color(0xFF06111F)) }
+                    Button(onClick = onOpenWifiSettings, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF303846))) { Text("Pengaturan", color = Color.White) }
+                }
+                if (nearbyNetworks.isEmpty()) Text("Belum ada hasil. Android dapat membatasi pemindaian.", color = Muted)
+                nearbyNetworks.forEach { network ->
+                    Column(Modifier.fillMaxWidth().background(Color(0xFF0D121A), RoundedCornerShape(12.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(network.ssid, color = Color.White, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            Text(if (network.connected) "TERHUBUNG" else "BELUM TERHUBUNG", color = if (network.connected) Accent else Muted, fontSize = 9.sp)
+                        }
+                        Text("Keamanan: " + network.security + " • Sinyal: " + network.signal, color = Muted, style = MaterialTheme.typography.bodySmall)
+                        Text("Kanal " + network.channel + " • " + network.frequency, color = Muted, style = MaterialTheme.typography.bodySmall)
+                        Text("BSSID: " + network.bssid, color = Muted, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Text("Password jaringan yang belum terhubung tidak dapat dibaca melalui pemindaian. Gunakan Pengaturan Android untuk meminta akses jaringan.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
         }
         SectionTitle("IP & ROUTING")
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -362,7 +456,7 @@ private fun HomeScreen(snapshot: WifiSnapshot, permissionMessage: String, onRefr
                 }
             }
         }
-        Text("NEXORA-WIFI • BUILD 0.4.0", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+        Text("NEXORA-WIFI • BUILD 0.5.0", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
     }
 }
 
